@@ -8,17 +8,15 @@
 //    runtime the leagues use), asked for one decision at a time with no network and an empty environment.
 //    Checks: no illegal move, no throw, no decision over 2 s, no oversized answer, every game finishes.
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { build } from 'esbuild';
-import { Miniflare } from 'miniflare';
-import { staticChecks } from './static-checks';
+import { dirname, relative, resolve } from 'node:path';
+import * as esbuild from 'esbuild';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { validateSubmission, ruleWhy, LIMITS } from '../src/submit/validate';
 import { DECISION_LIMIT_MS, flag, loadBot, playGame, positional, type Decider } from './lib';
 
-const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 const MAX_ANSWER_BYTES = 16 * 1024;
-// The site runs 2026-11-01. The workerd that ships with miniflare is a little older, so we use the newest date it
-// accepts; nothing a bot can observe differs. Raise this when you update miniflare.
-const COMPAT_DATE = '2026-08-01';
+// The same compatibility date the site runs bots with.
+const COMPAT_DATE = '2026-11-01';
 
 // The site's wrapper: a fresh bot for every decision.
 const WRAPPER = `import createBot from './bot.js';
@@ -49,35 +47,42 @@ let failed = false;
 const fail = (msg: string) => { failed = true; console.log(`  FAIL ${msg}`); };
 const ok = (msg: string) => console.log(`  ok   ${msg}`);
 
-// 1. Static checks. The source is the entry file plus every file it imports (esbuild's metafile lists them).
+// 1. Static checks and 2. bundle: the site's own module (src/submit/, copied from the site), so "passes here"
+// means "passes the static stage there". The files you submit are the entry file plus every file it imports
+// (esbuild's metafile lists them), here including the engine helpers under src/ that the example bots import.
 console.log(`\nValidating ${entry}`);
 console.log('\n1. Static checks');
-const bundle = await build({
+const root = process.cwd();
+const rel = (p: string) => relative(root, resolve(p)).split('\\').join('/');
+const probe = await esbuild.build({
   entryPoints: [entry], bundle: true, format: 'esm', platform: 'neutral', target: 'es2022', write: false, metafile: true,
   loader: { '.json': 'json' }, logLevel: 'silent',
 }).catch((e: any) => { console.log(`  FAIL could not bundle: ${String(e.errors?.[0]?.text ?? e.message)}`); process.exit(1); });
-const sources = Object.keys(bundle.metafile.inputs).filter(p => !p.startsWith('src/')).map(p => ({ path: p, text: readFileSync(p, 'utf8') }));
-const findings = staticChecks(sources);
-for (const f of findings) (f.level === 'error' ? fail : (m: string) => console.log(`  flag ${m}`))(`${f.file}: ${f.message}`);
-if (!findings.length) ok(`${sources.length} source file(s), nothing flagged`);
+const files = Object.keys(probe.metafile.inputs).map(p => ({ path: rel(p), content: readFileSync(p, 'utf8') }));
+const v = await validateSubmission(esbuild as any, files, rel(entry));
+for (const e of v.errors) fail(e);
+for (const f of v.flags) console.log(`  flag ${f.file}:${f.line}: ${ruleWhy(f.rule)}: ${f.excerpt}`);
+if (!v.errors.length) ok(`${v.files.length} file(s), ${v.flags.length ? `${v.flags.length} flag(s) (they go to the review, they don't reject)` : 'nothing flagged'}`);
 
-// 2. Bundle
 console.log('\n2. Bundle');
-const code = bundle.outputFiles![0].text;
-if (!/export\s*\{[^}]*\bas default\b|export default/.test(code)) fail('the bundle has no default export (createBot)');
-else ok('default export found');
-if (code.length > MAX_BUNDLE_BYTES) fail(`bundle is ${code.length} bytes; the limit is ${MAX_BUNDLE_BYTES}`);
-else ok(`bundle is ${(code.length / 1024).toFixed(0)} KB`);
+const code = v.bundle?.code ?? '';
+if (!v.bundle?.code) fail('no bundle was made (see above)');
+else {
+  ok(`default export found (${v.bundle.exports.join(', ')})`);
+  if (v.bundle.bytes > LIMITS.bundleBytes) fail(`bundle is ${v.bundle.bytes} bytes; the limit is ${LIMITS.bundleBytes}`);
+  else ok(`bundle is ${(v.bundle.bytes / 1024).toFixed(0)} KB`);
+}
+if (failed) { console.log('\nNot ready: fix the failures above.'); process.exit(1); }
 
 // 3. Smoke games in workerd
 console.log('\n3. Smoke games in workerd');
-const mf = new Miniflare({
+const mf = new Miniflare(convertV4MiniflareOptions({
   compatibilityDate: COMPAT_DATE,
   modules: [
     { type: 'ESModule', path: 'main.js', contents: WRAPPER },
     { type: 'ESModule', path: 'bot.js', contents: code },
   ],
-});
+}));
 const decideInWorkerd: Decider = async (view, s) => {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), DECISION_LIMIT_MS);

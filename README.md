@@ -55,7 +55,7 @@ Rules to design around (the full list, with the reasons, is in `docs/bot-protoco
 | Command | What it does |
 |---|---|
 | `npm run play -- <bot> <bot> [...] [--games 50] [--seed 1]` | Plays a local match on the real engine. 2 to 5 bots; seats rotate. A bot is a `.ts` or `.js` file. |
-| `npm run validate -- <bot> [--games 2] [--leagues 2,3,4,5]` | Checks your bot the way the site does: static checks, bundling, then smoke games against `bots/rules.ts` at each table size, with your bot running in workerd (the leagues' runtime). Run this before you submit. |
+| `npm run validate -- <bot> [--games 2] [--leagues 2,3,4,5]` | Checks your bot the way the site does: the site's own static checks (copied into `src/submit/`) and bundling, then smoke games against `bots/rules.ts` at each table size, with your bot running in workerd (the leagues' runtime). Run this before you submit. |
 | `npm run fetch <botId>` | Downloads a bot from the site into `downloads/`, so you can play against it. The id is in the bot page address, `/bots/<botId>`. |
 | `npm run check` | Type-checks everything. |
 
@@ -70,7 +70,10 @@ want. Ask it to keep decisions fast and to use the seed for randomness. Then run
 ## Submitting
 
 Sign in with GitHub on the site and upload your bot's source (TypeScript or JavaScript, about 300 KB in total,
-plus optional JSON data files). You'll tick a box agreeing that it's published under the MIT licence and anyone
+plus optional JSON data files). A submission can only import its own files, so upload the entry file and every file
+it imports: `npm run validate` prints how many that is. The example bots import `src/game.ts`, `src/cards.ts` and
+`src/bot.ts` (the engine helpers), so those go up with them. The `Math.random` flag on `src/game.ts` is expected: the
+engine keeps it only as a default and your bot never calls it. You'll tick a box agreeing that it's published under the MIT licence and anyone
 can download it. See the docs page on the site for the leagues and how ratings work.
 
 ## Layout

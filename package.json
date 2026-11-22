@@ -9,7 +9,8 @@
     "play": "tsx scripts/play.ts",
     "validate": "tsx scripts/validate.ts",
     "fetch": "tsx scripts/fetch.ts",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "submit": "node scripts/submit.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

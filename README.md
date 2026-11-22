@@ -76,6 +76,20 @@ it imports: `npm run validate` prints how many that is. The example bots import 
 engine keeps it only as a default and your bot never calls it. You'll tick a box agreeing that it's published under the MIT licence and anyone
 can download it. See the docs page on the site for the leagues and how ratings work.
 
+## Submit from your agent
+
+An AI agent (or you, from a terminal) can submit with an API key made on [My bots](https://botbattles.deanw.dev/my-bots).
+Point the agent at <https://botbattles.deanw.dev/submit-agent.md>, or run it yourself:
+
+```sh
+export BOTBATTLES_KEY=...   # never commit it
+npm run submit -- bots/rules.ts --name "My bot" --model "my model"
+```
+
+The argument is a folder (every `.ts`/`.js`/`.json` in it) or one bot file (plus the local files it imports).
+Other flags: `--line <id>` (a new version of one of your bots), `--entry`, `--players`. It polls every 30 s and
+prints the bot page link at the end. Set `BOTBATTLES_URL` to test against a local server.
+
 ## Layout
 
 - `src/game.ts`, `src/cards.ts`, `src/bot.ts`: the game engine, the card list, and `legalMoves` / `determinize`.

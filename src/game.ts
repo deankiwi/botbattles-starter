@@ -14,6 +14,7 @@ export interface Player {
   props: PropCard[];
   buildings: Partial<Record<Color, Buildings>>;
   bot?: BotLevel | true;   // `true` in games saved before levels existed
+  baseName?: string;       // bots: the name before numbering ("Medium" for "Medium 2"); older saves lack it
 }
 
 export type PendingType = 'rent' | 'debt' | 'birthday' | 'slydeal' | 'forceddeal' | 'dealbreaker';
@@ -121,6 +122,11 @@ export function shuffle<T>(a: T[], rng = random): T[] {
   return a;
 }
 
+// Seat markers for the log: a coloured dot per seat (the front end uses the same list, by seat order, in the
+// move stack and next to each player's name). A log line is "<actor dot> <card symbol> [→ <target dot>] <detail>".
+export const SEAT_MARKS = ['🔴', '🔵', '🟢', '🟡', '🟣'];
+const mk = (g: Game, p: Player) => SEAT_MARKS[g.players.indexOf(p)] ?? '⚪';
+
 export function log(g: Game, line: string) {
   g.log.push(line);
   g.logTotal = (g.logTotal ?? 0) + 1;
@@ -210,7 +216,7 @@ export function join(g: Game, rawName: unknown, token: string): string {
   if (!token) fail('Missing token');
   const existing = g.players.find(p => p.token === token);
   if (existing) {
-    if (g.phase === 'lobby') existing.name = name;
+    if (g.phase === 'lobby') { existing.name = name; nameBots(g); }
     return existing.id;
   }
   if (g.phase !== 'lobby') fail('This game has already started');
@@ -219,6 +225,7 @@ export function join(g: Game, rawName: unknown, token: string): string {
   g.players.push(p);
   // Bots can't host, so a person arriving at a bots-only lobby (e.g. the host refreshing) takes over.
   if (!g.players.some(x => x.id === g.hostId && !x.bot) && !token.startsWith('bot-')) g.hostId = p.id;
+  nameBots(g);
   return p.id;
 }
 
@@ -226,6 +233,65 @@ export function leave(g: Game, id: string) {
   if (g.phase !== 'lobby') return;
   g.players = g.players.filter(p => p.id !== id);
   if (g.hostId === id) g.hostId = g.players.find(p => !p.bot)?.id ?? null;
+  nameBots(g);
+}
+
+export const BOT_NAME_MAX = 16;
+
+// Bots show the name of the bot playing. When two bots share one (or a person has it), they're all numbered in
+// seat order: "Medium 1", "Medium 2". Bots from older saves (no baseName) keep the name they have.
+export function nameBots(g: Game) {
+  const groups = new Map<string, Player[]>();
+  for (const p of g.players) {
+    if (!p.bot || !p.baseName) continue;
+    const k = p.baseName.toLowerCase();
+    groups.set(k, [...groups.get(k) ?? [], p]);
+  }
+  for (const [k, list] of groups) {
+    const clash = list.length > 1 || g.players.some(h => !h.bot && h.name.toLowerCase() === k);
+    list.forEach((p, i) => { p.name = clash ? `${p.baseName} ${i + 1}` : p.baseName!; });
+  }
+}
+
+export const botBaseName = (raw: unknown) => String(raw ?? '').trim().slice(0, BOT_NAME_MAX) || 'Bot';
+
+// Seats a bot: a new one in the lobby, or one taking over a person's seat (hand and table stay as they are).
+export function makeBot(g: Game, p: Player, level: BotLevel, baseName: string, token: string) {
+  p.bot = level;
+  p.token = token;
+  p.baseName = botBaseName(baseName);
+  nameBots(g);
+}
+
+// People at the table other than `pid`.
+export const otherHumans = (g: Game, pid: string) => g.players.filter(p => !p.bot && p.id !== pid);
+
+// A person leaves a running game for good. With other people still playing, the bot `seat` takes their seat
+// (logged, and anything waiting on them goes ahead as the bot would); without, the game ends with no winner.
+// Returns what happened. The caller drops the person's connection, so their token no longer plays the seat.
+export function leaveMidGame(g: Game, pid: string, seat: { level: BotLevel; baseName: string; token: string } | null): 'replaced' | 'ended' {
+  if (g.phase !== 'playing') fail('The game is not running');
+  const p = getPlayer(g, pid);
+  if (p.bot) fail('That seat is already a bot');
+  const was = p.name;
+  if (!otherHumans(g, pid).length || !seat) {
+    g.phase = 'finished';
+    g.winner = null;
+    g.pending = null;
+    g.undo = null;
+    log(g, `${was} left; the game is over`);
+    return 'ended';
+  }
+  makeBot(g, p, seat.level, seat.baseName, seat.token);
+  if (g.hostId === pid) g.hostId = otherHumans(g, pid)[0].id;
+  if (g.undo) {
+    if (g.undo.by === pid) g.undo = null;
+    else delete g.undo.votes[pid];
+  }
+  log(g, `${was} left; ${p.name} took over`);
+  advance(g);
+  checkWin(g);
+  return 'replaced';
 }
 
 function start(g: Game) {
@@ -257,7 +323,7 @@ function startTurn(g: Game) {
   const before = p.hand.length;
   draw(g, p, before ? 2 : 5);
   g.playsLeft = 3;
-  log(g, `${p.name}'s turn (drew ${p.hand.length - before})`);
+  log(g, `▶ ${mk(g, p)} drew ${p.hand.length - before}`);
 }
 
 // ---------- turn actions ----------
@@ -292,7 +358,7 @@ function play(g: Game, me: Player, msg: any) {
     me.bank.push(id);
     g.playsLeft--;
     record(g, { t: 'bank', seat: seat(g, me), card: id });
-    log(g, `${me.name} banked ${card.name} (${money(card.value)})`);
+    log(g, `${mk(g, me)} 💷 ${money(card.value)}`);
     return;
   }
 
@@ -302,7 +368,7 @@ function play(g: Game, me: Player, msg: any) {
       me.props.push({ id, color: card.color! });
       g.playsLeft--;
       record(g, { t: 'prop', seat: seat(g, me), card: id, color: card.color! });
-      log(g, `${me.name} played ${card.name}`);
+      log(g, `${mk(g, me)} 🏘 ${card.name}`);
       return;
     }
     case 'wild': {
@@ -312,7 +378,7 @@ function play(g: Game, me: Player, msg: any) {
       me.props.push({ id, color });
       g.playsLeft--;
       record(g, { t: 'prop', seat: seat(g, me), card: id, color });
-      log(g, `${me.name} played a wild as ${SETS[color].name}`);
+      log(g, `${mk(g, me)} 🌈 ${SETS[color].name}`);
       return;
     }
     case 'rent': return playRent(g, me, id, msg);
@@ -343,9 +409,9 @@ function playRent(g: Game, me: Player, id: number, msg: any) {
   use(g, me, id);
   for (const d of doubles) use(g, me, d);
   record(g, { t: 'rent', seat: seat(g, me), card: id, color, amount, targets: targets.map(t => seat(g, getPlayer(g, t))), doubles });
-  const dbl = doubles.length ? ` (doubled${doubles.length > 1 ? ' twice' : ''})` : '';
-  const who = card.any ? getPlayer(g, targets[0]).name : 'everyone';
-  log(g, `${me.name} charged ${who} ${SETS[color].name} rent: ${money(amount)}${dbl}`);
+  const dbl = doubles.length ? ` ×${2 ** doubles.length}` : '';
+  const who = card.any ? mk(g, getPlayer(g, targets[0])) : 'all';
+  log(g, `${mk(g, me)} 💰 → ${who} ${SETS[color].name} ${money(amount)}${dbl}`);
   begin(g, { type: 'rent', from: me.id, label: `${SETS[color].name} rent`, targets, amount, color });
 }
 
@@ -365,7 +431,7 @@ function playAction(g: Game, me: Player, id: number, msg: any) {
       use(g, me, id);
       record(g, { t: 'passgo', seat: seat(g, me), card: id });
       draw(g, me, 2);
-      log(g, `${me.name} played Pass Go and drew 2`);
+      log(g, `${mk(g, me)} 🎲 +2`);
       return;
     case 'house':
     case 'hotel': {
@@ -385,20 +451,20 @@ function playAction(g: Game, me: Player, id: number, msg: any) {
       takeFromHand(me, id);
       g.playsLeft--;
       record(g, { t: 'build', seat: seat(g, me), card: id, color });
-      log(g, `${me.name} built a ${card.name} on ${SETS[color].name}`);
+      log(g, `${mk(g, me)} ${card.action === 'house' ? '🏠' : '🏨'} ${SETS[color].name}`);
       return;
     }
     case 'debtcollector': {
       const t = target();
       use(g, me, id);
       record(g, { t: 'debt', seat: seat(g, me), card: id, target: seat(g, t), amount: 5 });
-      log(g, `${me.name} sent the Debt Collector to ${t.name}`);
+      log(g, `${mk(g, me)} 📞 → ${mk(g, t)} ${money(5)}`);
       return begin(g, { type: 'debt', from: me.id, label: 'Debt Collector', targets: [t.id], amount: 5 });
     }
     case 'birthday': {
       use(g, me, id);
       record(g, { t: 'birthday', seat: seat(g, me), card: id, targets: others(g, me).map(t => seat(g, getPlayer(g, t))), amount: 2 });
-      log(g, `It's ${me.name}'s birthday! Everyone pays £2M`);
+      log(g, `${mk(g, me)} 🎂 → all ${money(2)}`);
       return begin(g, { type: 'birthday', from: me.id, label: "It's My Birthday", targets: others(g, me), amount: 2 });
     }
     case 'slydeal': {
@@ -408,7 +474,7 @@ function playAction(g: Game, me: Player, id: number, msg: any) {
       if (isComplete(t, pc.color)) fail("You can't Sly Deal from a complete set");
       use(g, me, id);
       record(g, { t: 'sly', seat: seat(g, me), card: id, target: seat(g, t), take: takeId });
-      log(g, `${me.name} played Sly Deal on ${t.name}`);
+      log(g, `${mk(g, me)} 🥷 → ${mk(g, t)}`);
       return begin(g, { type: 'slydeal', from: me.id, label: 'Sly Deal', targets: [t.id], amount: 0, takeId });
     }
     case 'forceddeal': {
@@ -419,7 +485,7 @@ function playAction(g: Game, me: Player, id: number, msg: any) {
       if (!me.props.some(x => x.id === giveId)) fail('Pick one of your properties to give');
       use(g, me, id);
       record(g, { t: 'forced', seat: seat(g, me), card: id, target: seat(g, t), take: takeId, give: giveId });
-      log(g, `${me.name} played Forced Deal on ${t.name}`);
+      log(g, `${mk(g, me)} 🔄 → ${mk(g, t)}`);
       return begin(g, { type: 'forceddeal', from: me.id, label: 'Forced Deal', targets: [t.id], amount: 0, takeId, giveId });
     }
     case 'dealbreaker': {
@@ -428,7 +494,7 @@ function playAction(g: Game, me: Player, id: number, msg: any) {
       if (!SETS[color] || !isComplete(t, color)) fail('Pick a complete set');
       use(g, me, id);
       record(g, { t: 'breaker', seat: seat(g, me), card: id, target: seat(g, t), color });
-      log(g, `${me.name} played Deal Breaker on ${t.name}'s ${SETS[color].name} set`);
+      log(g, `${mk(g, me)} 💥 → ${mk(g, t)} ${SETS[color].name}`);
       return begin(g, { type: 'dealbreaker', from: me.id, label: 'Deal Breaker', targets: [t.id], amount: 0, color });
     }
   }
@@ -443,7 +509,7 @@ function moveWild(g: Game, me: Player, msg: any) {
   if (!card.colors!.includes(color)) fail('That wild cannot be that colour');
   record(g, { t: 'move', seat: seat(g, me), card: pc.id, from: pc.color, to: color });
   pc.color = color;
-  log(g, `${me.name} moved a wild to ${SETS[color].name}`);
+  log(g, `${mk(g, me)} 🌈 → ${SETS[color].name}`);
 }
 
 function endTurn(g: Game, me: Player, msg: any) {
@@ -455,7 +521,7 @@ function endTurn(g: Game, me: Player, msg: any) {
     for (const id of discards) if (!me.hand.includes(id)) fail('That card is not in your hand');
     for (const id of discards) { takeFromHand(me, id); toDiscard(g, me, id); }
     record(g, { t: 'discard', seat: seat(g, me), cards: discards });
-    log(g, `${me.name} discarded ${excess}`);
+    log(g, `${mk(g, me)} 🗑 ×${excess}`);
   }
   record(g, { t: 'end', seat: g.turn });
   g.turn = (g.turn + 1) % g.players.length;
@@ -498,13 +564,13 @@ function resolve(g: Game, tid: string) {
   if (p.type === 'slydeal') {
     giveTo(t, actor, p.takeId!);
     record(g, { t: 'take', from: seat(g, t), to: seat(g, actor), card: p.takeId! });
-    log(g, `${actor.name} took ${CARDS[p.takeId!].name} from ${t.name}`);
+    log(g, `${mk(g, actor)} ← ${mk(g, t)} ${CARDS[p.takeId!].name}`);
   } else if (p.type === 'forceddeal') {
     giveTo(t, actor, p.takeId!);
     record(g, { t: 'take', from: seat(g, t), to: seat(g, actor), card: p.takeId! });
     giveTo(actor, t, p.giveId!);
     record(g, { t: 'take', from: seat(g, actor), to: seat(g, t), card: p.giveId! });
-    log(g, `${actor.name} swapped ${CARDS[p.giveId!].name} for ${t.name}'s ${CARDS[p.takeId!].name}`);
+    log(g, `${mk(g, actor)} ⇄ ${mk(g, t)} ${CARDS[p.giveId!].name} ⇄ ${CARDS[p.takeId!].name}`);
   } else if (p.type === 'dealbreaker') {
     const c = p.color!;
     const e: HistoryEvent & { t: 'takeSet' } = { t: 'takeSet', from: seat(g, t), to: seat(g, actor), color: c, cards: [] };
@@ -518,7 +584,7 @@ function resolve(g: Game, tid: string) {
       else { actor.bank.push(b[k]!); (e.banked ??= []).push(b[k]!); }
     }
     record(g, e);
-    log(g, `${actor.name} took ${t.name}'s whole ${SETS[c].name} set!`);
+    log(g, `${mk(g, actor)} ← ${mk(g, t)} ${SETS[c].name} set`);
   }
   done(g, tid);
 }
@@ -538,19 +604,19 @@ function advance(g: Game) {
       } else if (stage === 'counter') {
         if (asks(g, actor)) break;
         record(g, { t: 'blocked', seat: seat(g, actor), target: seat(g, t) });
-        log(g, `${actor.name}'s ${p.label} on ${t.name} was blocked`);
+        log(g, `${mk(g, t)} 🚫 ${mk(g, actor)} ${p.label}`);
         done(g, tid);
       } else {
         const avail = payables(t);
         const worth = total(avail);
         if (worth === 0) {
           record(g, { t: 'pay', from: seat(g, t), to: seat(g, actor), cards: [] });
-          log(g, `${t.name} had nothing to pay with`);
+          log(g, `${mk(g, t)} 💷 → ${mk(g, actor)} nothing`);
           done(g, tid);
         } else if (worth <= p.amount) {
           for (const id of avail) giveTo(t, actor, id);
           record(g, { t: 'pay', from: seat(g, t), to: seat(g, actor), cards: avail });
-          log(g, `${t.name} paid ${actor.name} everything they had (${money(worth)})`);
+          log(g, `${mk(g, t)} 💷 → ${mk(g, actor)} all ${money(worth)}`);
           done(g, tid);
         } else {
           break;
@@ -572,7 +638,7 @@ function respond(g: Game, me: Player, accept: boolean, target: unknown) {
     else {
       useJSN(g, me, actor);
       p.stages[me.id] = 'counter';
-      log(g, `${me.name} said Just Say No!`);
+      log(g, `${mk(g, me)} 🛑 → ${mk(g, actor)}`);
     }
   } else if (me.id === actor.id) {
     const tid = p.targets.find(id => id === target && p.stages[id] === 'counter')
@@ -582,12 +648,12 @@ function respond(g: Game, me: Player, accept: boolean, target: unknown) {
     if (accept) {
       record(g, { t: 'accept', seat: seat(g, actor), against: seat(g, t) });
       record(g, { t: 'blocked', seat: seat(g, actor), target: seat(g, t) });
-      log(g, `${actor.name}'s ${p.label} on ${t.name} was blocked`);
+      log(g, `${mk(g, t)} 🚫 ${mk(g, actor)} ${p.label}`);
       done(g, tid);
     } else {
       useJSN(g, me, t);
       p.stages[tid] = 'respond';
-      log(g, `${me.name} said Just Say No right back!`);
+      log(g, `${mk(g, me)} 🛑 → ${mk(g, t)} again`);
     }
   } else if (p.stages[me.id] === 'pay') {
     fail('Choose cards to pay with');
@@ -597,8 +663,11 @@ function respond(g: Game, me: Player, accept: boolean, target: unknown) {
   advance(g);
 }
 
-// How a card reads in the payment log: money as its value, anything else with its value after the name.
-const cardWorth = (id: number) => CARDS[id].kind === 'money' ? CARDS[id].name : `${CARDS[id].name} ${money(CARDS[id].value)}`;
+// How a paid card reads in the log. Anything that lands in the payee's bank (money, action and rent cards, houses
+// and hotels) shows only its value, so the log never names an action card someone gave up; a property shows its
+// name and value. Call it before the card moves.
+const cardWorth = (payer: Player, id: number) => payer.props.some(x => x.id === id)
+  ? `${CARDS[id].name} ${money(CARDS[id].value)}` : money(CARDS[id].value);
 
 function pay(g: Game, me: Player, rawIds: unknown) {
   const p = g.pending ?? fail('Nothing to pay');
@@ -616,9 +685,10 @@ function pay(g: Game, me: Player, rawIds: unknown) {
     record(g, { t: 'accept', seat: seat(g, me), against: seat(g, actor) });
     resolve(g, me.id);
   }
+  const worths = ids.map(id => cardWorth(me, id));
   for (const id of ids) giveTo(me, actor, id);
   record(g, { t: 'pay', from: seat(g, me), to: seat(g, actor), cards: ids });
-  log(g, `${me.name} paid ${actor.name} ${money(sum)} (${ids.map(cardWorth).join(', ')})`);
+  log(g, `${mk(g, me)} 💷 → ${mk(g, actor)} ${money(sum)} (${worths.join(', ')})`);
   done(g, me.id);
   advance(g);
 }
@@ -645,7 +715,7 @@ function checkWin(g: Game) {
   g.phase = 'finished';
   g.pending = null;
   record(g, { t: 'win', seat: seat(g, w) });
-  log(g, `🏆 ${w.name} wins with 3 complete sets!`);
+  log(g, `🏆 ${mk(g, w)} ${w.name} wins with 3 complete sets!`);
 }
 
 export function handle(g: Game, pid: string, msg: any) {

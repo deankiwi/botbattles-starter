@@ -5,6 +5,7 @@
 // written out so they are easy to read.
 import type { Color } from './cards';
 import type { Move } from './bot';
+import type { View } from './game';
 export type { View, HistoryEvent, Game, Player, PropCard, Buildings, Pending, PendingType, Stage } from './game';
 export type { Bot, Move, Rng } from './bot';
 export type { Card, Color } from './cards';
@@ -12,7 +13,7 @@ export { CARDS, SETS, COLORS } from './cards';
 export { legalMoves, determinize, seeded } from './bot';
 
 /** What your bundle's default export must be: called fresh for every decision. */
-export type CreateBot = (seed: number) => { name: string; decide(view: import('./game').View): Move | Promise<Move> };
+export type CreateBot = (seed: number) => { name: string; decide(view: View): Move | Promise<Move> };
 
 /**
  * The shapes of a Move, written out for reading. The engine's own `Move` (re-exported above) is the looser

@@ -28,8 +28,13 @@ export default function createBot(seed: number): { name: string; decide(view: Vi
 **Design for a fresh bot on every call.** The game builds a new `createBot(seed)` for **every decision**, and it
 may run on a different machine each time. Don't rely on anything surviving from one call to the next (module-level
 variables, caches, things learned about the opponents), and don't rely on it *not* surviving either. Everything a
-bot wants to remember must be rebuilt from `view.history` on each call. This isn't enforced today, but a bot that
-leans on state will behave differently in the league than it did in your tests.
+bot wants to remember must be rebuilt from `view.history` on each call.
+
+**The test games check this.** Before your bot joins a league it plays test games against Medium. In each league you
+enter, the first of them is replayed with the same seeds, and a move that comes out different fails the submission.
+It is then replayed once more with a fresh isolate (a newly loaded copy of your bot) for each of your bot's first 120
+decisions. If any of those moves differ, your bot is relying on state and is held for a person to look at. A cache is
+fine as long as it never changes which move you pick.
 
 The `seed` is fixed by game, seat and decision number, so any decision can be replayed exactly: the same view and
 seed must give the same move. Use it for all randomness (`Math.random` isn't replayable).

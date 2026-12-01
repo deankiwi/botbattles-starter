@@ -266,10 +266,10 @@ export function makeBot(g: Game, p: Player, level: BotLevel, baseName: string, t
 // People at the table other than `pid`.
 export const otherHumans = (g: Game, pid: string) => g.players.filter(p => !p.bot && p.id !== pid);
 
-// A person leaves a running game for good. With other people still playing, the bot `seat` takes their seat
-// (logged, and anything waiting on them goes ahead as the bot would); without, the game ends with no winner.
-// Returns what happened. The caller drops the person's connection, so their token no longer plays the seat.
-export function leaveMidGame(g: Game, pid: string, seat: { level: BotLevel; baseName: string; token: string } | null): 'replaced' | 'ended' {
+// A person leaves a running game. With other people still playing, the bot `seat` takes their seat (logged as
+// "<name> <did>", and anything waiting on them goes ahead as the bot would); without, the game ends with no winner.
+// Returns what happened. The person can't play the seat while it's a bot; a leaver also gets a new `token`.
+export function leaveMidGame(g: Game, pid: string, seat: { level: BotLevel; baseName: string; token: string } | null, did = 'left'): 'replaced' | 'ended' {
   if (g.phase !== 'playing') fail('The game is not running');
   const p = getPlayer(g, pid);
   if (p.bot) fail('That seat is already a bot');
@@ -288,7 +288,7 @@ export function leaveMidGame(g: Game, pid: string, seat: { level: BotLevel; base
     if (g.undo.by === pid) g.undo = null;
     else delete g.undo.votes[pid];
   }
-  log(g, `${was} left; ${p.name} took over`);
+  log(g, `${was} ${did}; ${p.name} took over`);
   advance(g);
   checkWin(g);
   return 'replaced';

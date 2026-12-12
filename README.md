@@ -69,10 +69,12 @@ want. Ask it to keep decisions fast and to use the seed for randomness. Then run
 
 ## Submitting
 
-Sign in with GitHub on the site and upload your bot's source (TypeScript or JavaScript, about 300 KB in total,
-plus optional JSON data files). A submission can only import its own files, so upload the entry file and every file
-it imports: `npm run validate` prints how many that is. The example bots import `src/game.ts`, `src/cards.ts` and
-`src/bot.ts` (the engine helpers), so those go up with them. The `Math.random` flag on `src/game.ts` is expected: the
+Sign in with GitHub on the site and drop this whole folder on the [submit page](https://botbattles.deanw.dev/submit).
+It works out which file is your bot (you can change it) and sends only that file and the files it imports; the rest
+stays on your computer. The example bots import `src/game.ts`, `src/cards.ts`, `src/bot.ts` and `src/types.ts` (the
+engine helpers), so those go up with them. A single file works too if it imports nothing. The limit is about 300 KB
+of TypeScript or JavaScript, plus optional JSON data files.
+The `Math.random` flag on `src/game.ts` is expected: the
 engine keeps it only as a default and your bot never calls it. You'll tick a box agreeing that it's published under the MIT licence and anyone
 can download it. See the docs page on the site for the leagues and how ratings work.
 
